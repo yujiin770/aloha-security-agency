@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ImagePlus, X } from 'lucide-react'
 import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { Field, Input, Textarea } from '@/components/ui/Field'
@@ -7,16 +8,24 @@ import { useToast } from '@/components/ui/Toast'
 import { queryKeys } from '@/lib/queryKeys'
 import { errorMessage } from '@/lib/errors'
 import {
+  assertPersonnelImage,
+  attachPersonnelActionImage,
   blocklistPersonnel,
   liftSuspension,
+  PERSONNEL_IMAGE_TYPES,
   recordViolation,
   rehirePersonnel,
   separatePersonnel,
   suspendPersonnel,
+  uploadPersonnelActionImage,
 } from '@/features/personnel/api/personnelApi'
 import { COMMON_OFFENSES } from '@/utils/constants'
 import { formatDate, fullName, humanize } from '@/utils/format'
-import type { DeploymentRow, PersonnelRow } from '@/types/database.types'
+import type {
+  DeploymentRow,
+  PersonnelActionType,
+  PersonnelRow,
+} from '@/types/database.types'
 
 export type PersonnelActionKind =
   | 'violation'
@@ -28,6 +37,17 @@ export type PersonnelActionKind =
   | 'rehire'
 
 type OpenDeployment = DeploymentRow & { branch_name: string | null }
+
+/**
+ * The actions whose reason can carry a supporting image (0034), and the log
+ * entry each one writes.
+ */
+const IMAGE_ACTIONS: Partial<Record<PersonnelActionKind, PersonnelActionType>> = {
+  violation: 'violation',
+  suspend: 'suspension',
+  resign: 'resignation',
+  terminate: 'termination',
+}
 
 interface KindConfig {
   title: string
@@ -178,6 +198,38 @@ export function PersonnelActionDialog({
   const [offense, setOffense] = useState('')
   const [reason, setReason] = useState('')
   const [touched, setTouched] = useState(false)
+  // The chosen supporting image and its local preview URL.
+  const [image, setImage] = useState<{ file: File; preview: string } | null>(null)
+  const [imageError, setImageError] = useState<string>()
+  const imageInputRef = useRef<HTMLInputElement>(null)
+  const previewRef = useRef<string | null>(null)
+
+  // Release the preview when the dialog closes.
+  useEffect(
+    () => () => {
+      if (previewRef.current) URL.revokeObjectURL(previewRef.current)
+    },
+    [],
+  )
+
+  const imageActionType = kind ? IMAGE_ACTIONS[kind] : undefined
+
+  function replaceImage(file: File | null) {
+    if (previewRef.current) URL.revokeObjectURL(previewRef.current)
+    previewRef.current = file ? URL.createObjectURL(file) : null
+    setImage(file && previewRef.current ? { file, preview: previewRef.current } : null)
+  }
+
+  function chooseImage(file: File | undefined) {
+    if (!file) return
+    try {
+      assertPersonnelImage(file)
+      replaceImage(file)
+      setImageError(undefined)
+    } catch (error) {
+      setImageError(errorMessage(error))
+    }
+  }
 
   const cfg = kind ? CONFIG[kind] : null
   // Blocklisting someone who already left does not touch deployments.
@@ -195,30 +247,58 @@ export function PersonnelActionDialog({
     mutationFn: async () => {
       const id = person.id
       const r = reason.trim()
+
+      // The image goes up first, so a rejected file stops the action before
+      // anything is recorded.
+      const imagePath =
+        image && imageActionType
+          ? await uploadPersonnelActionImage(id, imageActionType, image.file)
+          : null
+
       switch (kind) {
         case 'violation':
-          return recordViolation({ id, offense: offense.trim(), reason: r, date })
+          await recordViolation({ id, offense: offense.trim(), reason: r, date })
+          break
         case 'suspend':
-          return suspendPersonnel({ id, reason: r, date, until: until || null })
+          await suspendPersonnel({ id, reason: r, date, until: until || null })
+          break
         case 'lift':
-          return liftSuspension({ id, reason: r, date })
+          await liftSuspension({ id, reason: r, date })
+          break
         case 'resign':
-          return separatePersonnel({ id, status: 'resigned', dateSeparated: date, note: r })
+          await separatePersonnel({ id, status: 'resigned', dateSeparated: date, note: r })
+          break
         case 'terminate':
-          return separatePersonnel({ id, status: 'terminated', dateSeparated: date, note: r })
+          await separatePersonnel({ id, status: 'terminated', dateSeparated: date, note: r })
+          break
         case 'blocklist':
-          return blocklistPersonnel({ id, reason: r, date })
+          await blocklistPersonnel({ id, reason: r, date })
+          break
         case 'rehire':
-          return rehirePersonnel({ id, reason: r, date })
+          await rehirePersonnel({ id, reason: r, date })
+          break
         default:
           throw new Error('No action selected.')
       }
+
+      // The action is saved at this point; a failure here only loses the image.
+      if (imagePath && imageActionType) {
+        try {
+          await attachPersonnelActionImage({ id, actionType: imageActionType, path: imagePath })
+        } catch (error) {
+          return { imageError: errorMessage(error) }
+        }
+      }
+      return { imageError: null }
     },
-    onSuccess: () => {
+    onSuccess: ({ imageError: attachError }) => {
       toast.success(
         cfg?.success ?? 'Saved',
         willClose ? `${openDeployments.length} open deployment(s) were ended.` : undefined,
       )
+      if (attachError) {
+        toast.error('The image was not attached', attachError)
+      }
       // Status changes feed the roster, staffing views and dashboard counts.
       void qc.invalidateQueries({ queryKey: queryKeys.personnel.all })
       void qc.invalidateQueries({ queryKey: queryKeys.deployments.all })
@@ -308,6 +388,68 @@ export function PersonnelActionDialog({
             maxLength={2000}
           />
         </Field>
+
+        {imageActionType && (
+          <div className="-mt-2 space-y-2">
+            {image ? (
+              <div className="flex items-center gap-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-2">
+                <img
+                  src={image.preview}
+                  alt="Selected supporting image"
+                  className="h-14 w-14 shrink-0 rounded-md object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-[var(--app-text)]">
+                    {image.file.name}
+                  </p>
+                  <p className="text-xs text-[var(--app-text-subtle)]">
+                    {(image.file.size / 1024 / 1024).toFixed(2)} MB · attached to the reason
+                  </p>
+                </div>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8 shrink-0"
+                  onClick={() => replaceImage(null)}
+                  aria-label="Remove image"
+                  disabled={mutation.isPending}
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                leftIcon={<ImagePlus className="h-4 w-4" />}
+                onClick={() => imageInputRef.current?.click()}
+              >
+                Attach image
+              </Button>
+            )}
+            {imageError ? (
+              <p role="alert" className="text-xs text-danger">
+                {imageError}
+              </p>
+            ) : (
+              !image && (
+                <p className="text-xs text-[var(--app-text-subtle)]">
+                  Optional — e.g. an incident photo or a signed letter. JPG, PNG or WebP, up to 5 MB.
+                </p>
+              )
+            )}
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept={PERSONNEL_IMAGE_TYPES.join(',')}
+              className="hidden"
+              onChange={(e) => {
+                chooseImage(e.target.files?.[0])
+                e.target.value = ''
+              }}
+            />
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field

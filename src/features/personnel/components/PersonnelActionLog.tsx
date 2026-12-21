@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/Badge'
 import { queryKeys } from '@/lib/queryKeys'
 import { errorMessage } from '@/lib/errors'
 import { listPersonnelActions } from '@/features/personnel/api/personnelApi'
+import { PersonnelImageThumb } from '@/features/personnel/components/PersonnelImage'
 import { personnelActionMeta } from '@/utils/constants'
 import { formatDate, formatDateTime } from '@/utils/format'
 
@@ -57,6 +58,14 @@ export function PersonnelActionLog({ personnelId }: { personnelId: string }) {
                 <p className="mt-1.5 text-sm whitespace-pre-line text-[var(--app-text-muted)]">
                   {a.reason}
                 </p>
+                {a.attachment_path && (
+                  <PersonnelImageThumb
+                    path={a.attachment_path}
+                    alt={`Supporting image — ${meta?.label ?? a.action_type}`}
+                    subtitle={`Effective ${formatDate(a.effective_date)}`}
+                    className="mt-2 h-20 w-20"
+                  />
+                )}
                 {a.details && (
                   <p className="mt-1 text-xs text-[var(--app-text-subtle)]">{a.details}</p>
                 )}

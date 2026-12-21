@@ -442,6 +442,8 @@ export type PersonnelActionRow = {
   details: string | null
   recorded_by: string | null
   created_at: string
+  /** 0034: optional supporting image for the reason, in personnel-images. */
+  attachment_path: string | null
 }
 
 export type DeploymentRow = {
@@ -966,6 +968,14 @@ export type Database = {
       rehire_personnel: {
         Args: { p_personnel_id: string; p_reason: string; p_date?: string }
         Returns: PersonnelRow
+      }
+      attach_personnel_action_image: {
+        Args: {
+          p_personnel_id: string
+          p_action_type: PersonnelActionType
+          p_path: string
+        }
+        Returns: PersonnelActionRow
       }
       ranks_for_position: { Args: { p_position_id: string }; Returns: RankRow[] }
       end_deployment: {

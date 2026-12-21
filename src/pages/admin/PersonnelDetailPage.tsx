@@ -42,6 +42,7 @@ import {
 } from '@/features/personnel/components/PersonnelActionDialog'
 import { PersonnelActionLog } from '@/features/personnel/components/PersonnelActionLog'
 import { EditPersonnelDialog } from '@/features/personnel/components/EditPersonnelDialog'
+import { PersonnelPhotoCard } from '@/features/personnel/components/PersonnelPhotoCard'
 import { downloadPersonalDataSheet } from '@/features/personnel/export/personalDataSheet'
 import { listBranches } from '@/features/branches/api/branchesApi'
 import {
@@ -254,6 +255,8 @@ export default function PersonnelDetailPage() {
     </>
   )
   const canDiscipline = !p.is_blocklisted && hasRole(...DISCIPLINE_ROLES)
+  // Mirrors the personnel-images write policy (0010/0015): administrators and HR.
+  const canEditPhoto = hasRole(...DISCIPLINE_ROLES)
 
   return (
     <>
@@ -357,6 +360,9 @@ export default function PersonnelDetailPage() {
           </div>
         </div>
       )}
+
+      {/* Phones: the sidebar sits below everything else, so the photo is shown up here. */}
+      <PersonnelPhotoCard person={p} canEdit={canEditPhoto} className="mb-4 lg:hidden" />
 
       {canDiscipline && (
         <details className="group mb-4 rounded-[var(--radius-card)] border border-[var(--app-border)] bg-[var(--app-surface)] shadow-[var(--shadow-card)] lg:hidden">
@@ -522,6 +528,8 @@ export default function PersonnelDetailPage() {
         </div>
 
         <div className="min-w-0 space-y-4 sm:space-y-6">
+          <PersonnelPhotoCard person={p} canEdit={canEditPhoto} className="hidden lg:block" />
+
           {canDiscipline && (
             <Card padded={false} className="hidden lg:block">
               <CardHeader

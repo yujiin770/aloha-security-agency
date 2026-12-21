@@ -1,10 +1,11 @@
-import { supabase } from '@/lib/supabase'
-import { toAppError } from '@/lib/errors'
+import { supabase, BUCKETS, SIGNED_URL_TTL_SECONDS } from '@/lib/supabase'
+import { AppError, toAppError } from '@/lib/errors'
 import type {
   DeploymentRow,
   EmploymentStatus,
   Json,
   PersonnelActionRow,
+  PersonnelActionType,
   PersonnelRosterView,
   PersonnelRow,
   ShiftType,
@@ -326,4 +327,94 @@ export async function importPersonnelRow(row: Record<string, string>): Promise<P
   const { data, error } = await supabase.rpc('import_personnel_row', { p_row: row as Json })
   if (error) throw toAppError(error, 'Could not import this row.')
   return data as PersonnelRow
+}
+
+/* -------------------------------------------------------------------------- */
+/* 0034 — 2x2 photo and supporting images on disciplinary actions             */
+/* -------------------------------------------------------------------------- */
+// Both live in the private `personnel-images` bucket (0010): JPEG, PNG or WebP,
+// up to 5 MB, uploaded by administrators and HR, readable by staff through
+// short-lived signed URLs.
+
+export const PERSONNEL_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
+export const PERSONNEL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+}
+
+/** Throws a readable error for a file the bucket would refuse. */
+export function assertPersonnelImage(file: File): void {
+  if (!(PERSONNEL_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+    throw new AppError('Choose a JPG, PNG or WebP image.')
+  }
+  if (file.size > PERSONNEL_IMAGE_MAX_BYTES) {
+    throw new AppError('That image is larger than the 5 MB limit.')
+  }
+}
+
+/**
+ * Uploads to `{personnel_id}/{name}-{uuid}.{ext}`. The key is built here, never
+ * from the user's filename.
+ */
+async function uploadPersonnelImage(personnelId: string, name: string, file: File) {
+  assertPersonnelImage(file)
+  const path = `${personnelId}/${name}-${crypto.randomUUID()}.${IMAGE_EXTENSIONS[file.type]}`
+  const { error } = await supabase.storage
+    .from(BUCKETS.personnelImages)
+    .upload(path, file, { cacheControl: '3600', upsert: false, contentType: file.type })
+  if (error) throw toAppError(error, 'Could not upload that image.')
+  return path
+}
+
+/** A short-lived URL for an object in `personnel-images`. */
+export async function getPersonnelImageUrl(path: string): Promise<string> {
+  const { data, error } = await supabase.storage
+    .from(BUCKETS.personnelImages)
+    .createSignedUrl(path, SIGNED_URL_TTL_SECONDS)
+  if (error) throw toAppError(error, 'Could not load that image.')
+  return data.signedUrl
+}
+
+/** Uploads a new 2x2 photo and points the personnel record at it. */
+export async function uploadPersonnelPhoto(
+  personnelId: string,
+  file: File,
+): Promise<PersonnelRow> {
+  const path = await uploadPersonnelImage(personnelId, 'photo', file)
+  return updatePersonnel(personnelId, { photo_path: path })
+}
+
+/** Clears the 2x2 photo from the record. The file stays in storage for the audit trail. */
+export async function removePersonnelPhoto(personnelId: string): Promise<PersonnelRow> {
+  return updatePersonnel(personnelId, { photo_path: null })
+}
+
+/** Uploads a supporting image for an action's reason, before the action is recorded. */
+export function uploadPersonnelActionImage(
+  personnelId: string,
+  actionType: PersonnelActionType,
+  file: File,
+): Promise<string> {
+  return uploadPersonnelImage(personnelId, `actions/${actionType}`, file)
+}
+
+/**
+ * Attaches an uploaded image to the action the caller has just recorded
+ * (attach_personnel_action_image, 0034).
+ */
+export async function attachPersonnelActionImage(params: {
+  id: string
+  actionType: PersonnelActionType
+  path: string
+}): Promise<PersonnelActionRow> {
+  const { data, error } = await supabase.rpc('attach_personnel_action_image', {
+    p_personnel_id: params.id,
+    p_action_type: params.actionType,
+    p_path: params.path,
+  })
+  if (error) throw toAppError(error, 'Could not attach that image.')
+  return data as PersonnelActionRow
 }
